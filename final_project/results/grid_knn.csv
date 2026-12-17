@@ -1,0 +1,15 @@
+n_neighbors,weights,train_auc,valid_auc
+101,distance,1.0,0.79
+151,distance,1.0,0.79
+101,uniform,0.764,0.789
+51,distance,1.0,0.789
+201,distance,1.0,0.789
+151,uniform,0.759,0.788
+51,uniform,0.775,0.788
+201,uniform,0.757,0.787
+31,distance,1.0,0.784
+31,uniform,0.785,0.783
+15,distance,1.0,0.767
+15,uniform,0.81,0.766
+5,distance,1.0,0.727
+5,uniform,0.862,0.725
