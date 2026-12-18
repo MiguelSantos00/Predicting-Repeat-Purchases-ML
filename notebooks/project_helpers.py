@@ -8,6 +8,7 @@ Most of it is adapted from the course practicals:
   grouping, scikit-learn's TargetEncoder and no selection step.
 - prepared_folds, fold_scores and record: weeks 6 and 13, with no test column,
   because the holdout is scored once, in Evaluation.
+- inner_cutoff: the cutoff search of week 5, run on the inner folds.
 The main change is the folds. They follow the purchase dates and keep a 90-day
 gap, instead of random stratified splits, because test purchases are later.
 """
@@ -474,15 +475,40 @@ def model_pipeline(model, select=None, recipe=None):
                      ("model", model)])
 
 
+# Every cutoff a search may choose, from 0.01 to 0.99.
+CUTOFFS = np.round(np.arange(0.01, 1.00, 0.01), 2)
+
+
+def inner_cutoff(model, X, y, recipe=None):
+    """The cutoff with the best F1 on the inner folds of these training rows.
+
+    `model` takes prepared rows (a selection step and a model). The recipe and
+    the model are fitted on each inner training part, and the inner validation
+    probabilities are pooled before the cutoffs are compared.
+    """
+    inner = prepared_folds(FoldPreprocessor(RECIPE if recipe is None else recipe),
+                           inner_folds(X["purchase_date"]), X, y)
+    y_all, prob_all = [], []
+    for fold in inner:
+        fitted = clone(model).fit(fold["X_fit"], fold["y_fit"])
+        y_all.append(fold["y_score"])
+        prob_all.append(fitted.predict_proba(fold["X_score"])[:, 1])
+    y_all, prob_all = np.concatenate(y_all), np.concatenate(prob_all)
+    f1 = [f1_score(y_all, (prob_all > c).astype(int)) for c in CUTOFFS]
+    return CUTOFFS[int(np.argmax(f1))]
+
+
 def fold_scores(model, prepared, cutoff=0.5):
     """Fit a copy of `model` on each prepared fold and score both sides.
 
-    A purchase counts as a predicted repeat when its probability is above
-    `cutoff`. One row per fold: the inputs the model saw, the training F1 and
-    the validation F1, AUC, precision, recall and balanced accuracy.
+    A purchase counts as a predicted repeat when its probability is above the
+    cutoff: one number for every fold, or a list with one per fold. One row per
+    fold: the inputs the model saw, the training F1 and the validation F1, AUC,
+    precision, recall and balanced accuracy.
     """
+    cutoffs = cutoff if np.ndim(cutoff) else [cutoff] * len(prepared)
     rows = []
-    for fold in prepared:
+    for fold, cutoff in zip(prepared, cutoffs):
         fitted = clone(model).fit(fold["X_fit"], fold["y_fit"])
         select = (fitted.named_steps.get("select") if isinstance(fitted, Pipeline)
                   else None)
