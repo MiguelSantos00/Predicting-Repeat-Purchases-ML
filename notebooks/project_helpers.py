@@ -6,6 +6,8 @@ Most of it is adapted from the course practicals:
 - heldout_f1 and paired_delta: week 4.
 - FoldPreprocessor: week 13, adapted with missing-value flags, rare-category
   grouping, scikit-learn's TargetEncoder and no selection step.
+- prepared_folds, fold_scores and record: weeks 6 and 13, with no test column,
+  because the holdout is scored once, in Evaluation.
 The main change is the folds. They follow the purchase dates and keep a 90-day
 gap, instead of random stratified splits, because test purchases are later.
 """
@@ -18,8 +20,10 @@ from sklearn.base import BaseEstimator, TransformerMixin, clone
 from sklearn.experimental import enable_iterative_imputer  # noqa: F401
 from sklearn.impute import IterativeImputer, KNNImputer, MissingIndicator, SimpleImputer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import f1_score
+from sklearn.metrics import (balanced_accuracy_score, f1_score, precision_score,
+                             recall_score, roc_auc_score)
 from sklearn.model_selection import StratifiedKFold
+from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import (MinMaxScaler, OneHotEncoder, OrdinalEncoder,
                                    RobustScaler, StandardScaler, TargetEncoder)
 from sklearn.utils.validation import check_is_fitted
@@ -126,6 +130,23 @@ def temporal_folds(dates, first, last, months=6, gap=90):
     for start, end in zip(starts[:-1], starts[1:]):
         train = np.flatnonzero(dates < start - pd.Timedelta(days=gap))
         valid = np.flatnonzero((dates >= start) & (dates < end))
+        folds.append((train, valid))
+    return folds
+
+
+def inner_folds(dates, n=3, months=6, gap=90):
+    """The last `n` blocks of `months` inside one training part, as positions.
+
+    Built like temporal_folds, but counted back from the part's last date, so
+    a search inside an outer fold never sees that fold's validation block.
+    """
+    dates = pd.to_datetime(pd.Series(dates)).reset_index(drop=True)
+    end = dates.max().normalize() + pd.Timedelta(days=1)
+    edges = [end - pd.DateOffset(months=months * k) for k in range(n, -1, -1)]
+    folds = []
+    for start, stop in zip(edges[:-1], edges[1:]):
+        train = np.flatnonzero(dates < start - pd.Timedelta(days=gap))
+        valid = np.flatnonzero((dates >= start) & (dates < stop))
         folds.append((train, valid))
     return folds
 
@@ -423,3 +444,77 @@ def pick(board, reference):
     """The best option that beats `reference` beyond the noise, else `reference`."""
     better = board[board["verdict"] == "better"]
     return better["F1"].astype(float).idxmax() if len(better) else reference
+
+
+# -------------------------------------------------------------------------
+# Scoring models on the folds (adapted from weeks 6 and 13)
+# -------------------------------------------------------------------------
+
+def prepared_folds(preprocessor, folds, X, y):
+    """One dict per fold: 'X_fit', 'y_fit', 'X_score' and 'y_score'.
+
+    A copy of `preprocessor` is fitted on each fold's training rows alone. The
+    training side comes from fit_transform, as in a Pipeline, so its target
+    encoding is cross-fitted.
+    """
+    out = []
+    for fit_at, score_at in folds:
+        fitted = clone(preprocessor)
+        out.append({"X_fit": fitted.fit_transform(X.iloc[fit_at], y.iloc[fit_at]),
+                    "y_fit": y.iloc[fit_at],
+                    "X_score": fitted.transform(X.iloc[score_at]),
+                    "y_score": y.iloc[score_at]})
+    return out
+
+
+def model_pipeline(model, select=None, recipe=None):
+    """The recipe, an optional selection step and the model, as one Pipeline."""
+    return Pipeline([("prepare", FoldPreprocessor(RECIPE if recipe is None else recipe)),
+                     ("select", "passthrough" if select is None else select),
+                     ("model", model)])
+
+
+def fold_scores(model, prepared, cutoff=0.5):
+    """Fit a copy of `model` on each prepared fold and score both sides.
+
+    A purchase counts as a predicted repeat when its probability is above
+    `cutoff`. One row per fold: the inputs the model saw, the training F1 and
+    the validation F1, AUC, precision, recall and balanced accuracy.
+    """
+    rows = []
+    for fold in prepared:
+        fitted = clone(model).fit(fold["X_fit"], fold["y_fit"])
+        select = (fitted.named_steps.get("select") if isinstance(fitted, Pipeline)
+                  else None)
+        inputs = (int(select.get_support().sum())
+                  if select not in (None, "passthrough") else fold["X_fit"].shape[1])
+        train_prob = fitted.predict_proba(fold["X_fit"])[:, 1]
+        prob = fitted.predict_proba(fold["X_score"])[:, 1]
+        y_true, pred = fold["y_score"], (prob > cutoff).astype(int)
+        rows.append({"inputs": inputs,
+                     "train F1": f1_score(fold["y_fit"], (train_prob > cutoff).astype(int)),
+                     "F1": f1_score(y_true, pred),
+                     "AUC": roc_auc_score(y_true, prob),
+                     "precision": precision_score(y_true, pred, zero_division=0),
+                     "recall": recall_score(y_true, pred),
+                     "balanced accuracy": balanced_accuracy_score(y_true, pred)})
+    return pd.DataFrame(rows)
+
+
+def record(log, name, scores, floor, estimate):
+    """Add one model's row to the results log and return the log as a table.
+
+    `scores` and `floor` come from fold_scores. The gain is the paired
+    difference in validation F1 from the floor. `estimate` says how the
+    settings were chosen. Running a cell again replaces its row.
+    """
+    gain = paired_delta(scores["F1"], floor["F1"])
+    row = {"model": name, "estimate": estimate, "inputs": scores["inputs"].mean(),
+           "train F1": scores["train F1"].mean(), "validation F1": scores["F1"].mean(),
+           "gain": gain["dF1"], "SEM": gain["SEM"], "wins": gain["wins"],
+           "verdict": gain["verdict"],
+           **{metric: scores[metric].mean()
+              for metric in ["AUC", "precision", "recall", "balanced accuracy"]}}
+    log[:] = [old for old in log if old["model"] != name]
+    log.append(row)
+    return pd.DataFrame(log).set_index("model").round(4)
