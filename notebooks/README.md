@@ -11,12 +11,12 @@ Run the six notebooks in order from this folder, top to bottom in fresh kernels.
 | Evaluation | `05_Evaluation.ipynb` | Fixed later holdout, F1, error counts and groups. |
 | Deployment | `06_Deployment.ipynb` | Full eligible refit and versioned Kaggle CSV. |
 
-`preparation.py` has three short functions for repeated fitting of the learned
-steps. They reproduce the preparation shown explicitly in notebook 03.
+`project_helpers.py` holds the code the notebooks share: the temporal folds,
+the preparation pipeline (`FoldPreprocessor`), the paired comparison and the
+results log.
 
 The inner folds start from `data/clean`, not globally prepared matrices, so each
-fold learns its own parameters. Notebook 05 uses the fixed holdout matrices.
-Notebook 06 refits preparation and selection on all 6,469 eligible labelled rows.
+fold learns its own parameters. Notebook 06 refits the chosen pipeline on all 6,469 eligible labelled rows.
 
 Main metric: binary F1. Random forest with L1 wins the inner comparison; the
 later holdout F1, with a 0.40 cutoff chosen on the folds, is 0.7915 versus baseline 0.7525. First-purchase prediction is
