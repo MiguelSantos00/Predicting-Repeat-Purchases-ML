@@ -83,7 +83,8 @@ notebooks/
   03_Data_Preparation.ipynb     Cleaning, split, imputation, scaling, encoding
   04_Modeling.ipynb             Temporal CV, classifiers, L1 selection, cutoffs
   05_Evaluation.ipynb           Holdout metrics, errors, customer groups
-  06_Deployment.ipynb           Full refit and submission file
+  06_Open_Ended.ipynb           Feature groups, extra features, random folds
+  07_Deployment.ipynb           Full refit and submission file
   project_helpers.py            Shared folds, preparation pipeline, comparisons
 results/                   Fold scores of every model and the evaluation results
 submissions/               Versioned Kaggle submissions
@@ -117,7 +118,7 @@ conda env create -f environment.yml
 conda activate machine_learning
 ```
 
-Run the notebooks in order (01 to 06) from the `notebooks/` directory, each in a
+Run the notebooks in order (01 to 07) from the `notebooks/` directory, each in a
 fresh kernel. Notebook 03 starts from the raw data; random seeds are fixed, so
 the results and submission are reproducible.
 

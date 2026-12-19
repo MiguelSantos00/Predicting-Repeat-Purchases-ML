@@ -267,6 +267,9 @@ class FoldPreprocessor(TransformerMixin, BaseEstimator):
 
     def _numeric_block(self, frame, fit=False):
         """Clip, flag, fill and log1p the numeric columns."""
+        if not self.numeric_:
+            # A recipe of label columns only: nothing to fill or scale.
+            return np.empty((len(frame), 0)), np.empty((len(frame), 0))
         block = frame[self.numeric_].astype(float)
         if fit:
             limits = OUTLIER_QUANTILES.get(self.recipe["outliers"])
