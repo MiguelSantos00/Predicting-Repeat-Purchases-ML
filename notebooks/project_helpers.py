@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+from joblib import Parallel, delayed
 from sklearn.base import BaseEstimator, TransformerMixin, clone
 from sklearn.experimental import enable_iterative_imputer  # noqa: F401
 from sklearn.impute import IterativeImputer, KNNImputer, MissingIndicator, SimpleImputer
@@ -501,33 +502,36 @@ def inner_cutoff(model, X, y, recipe=None):
     return CUTOFFS[int(np.argmax(f1))]
 
 
+def score_one_fold(model, fold, cutoff):
+    """Fit a copy of `model` on one prepared fold and return its scores."""
+    fitted = clone(model).fit(fold["X_fit"], fold["y_fit"])
+    select = (fitted.named_steps.get("select") if isinstance(fitted, Pipeline)
+              else None)
+    inputs = (int(select.get_support().sum())
+              if select not in (None, "passthrough") else fold["X_fit"].shape[1])
+    train_prob = fitted.predict_proba(fold["X_fit"])[:, 1]
+    prob = fitted.predict_proba(fold["X_score"])[:, 1]
+    y_true, pred = fold["y_score"], (prob > cutoff).astype(int)
+    return {"inputs": inputs,
+            "train F1": f1_score(fold["y_fit"], (train_prob > cutoff).astype(int)),
+            "F1": f1_score(y_true, pred),
+            "AUC": roc_auc_score(y_true, prob),
+            "precision": precision_score(y_true, pred, zero_division=0),
+            "recall": recall_score(y_true, pred),
+            "balanced accuracy": balanced_accuracy_score(y_true, pred)}
+
+
 def fold_scores(model, prepared, cutoff=0.5):
     """Fit a copy of `model` on each prepared fold and score both sides.
 
     A purchase counts as a predicted repeat when its probability is above the
     cutoff: one number for every fold, or a list with one per fold. One row per
     fold: the inputs the model saw, the training F1 and the validation F1, AUC,
-    precision, recall and balanced accuracy.
+    precision, recall and balanced accuracy. Four folds run at a time.
     """
     cutoffs = cutoff if np.ndim(cutoff) else [cutoff] * len(prepared)
-    rows = []
-    for fold, cutoff in zip(prepared, cutoffs):
-        fitted = clone(model).fit(fold["X_fit"], fold["y_fit"])
-        select = (fitted.named_steps.get("select") if isinstance(fitted, Pipeline)
-                  else None)
-        inputs = (int(select.get_support().sum())
-                  if select not in (None, "passthrough") else fold["X_fit"].shape[1])
-        train_prob = fitted.predict_proba(fold["X_fit"])[:, 1]
-        prob = fitted.predict_proba(fold["X_score"])[:, 1]
-        y_true, pred = fold["y_score"], (prob > cutoff).astype(int)
-        rows.append({"inputs": inputs,
-                     "train F1": f1_score(fold["y_fit"], (train_prob > cutoff).astype(int)),
-                     "F1": f1_score(y_true, pred),
-                     "AUC": roc_auc_score(y_true, prob),
-                     "precision": precision_score(y_true, pred, zero_division=0),
-                     "recall": recall_score(y_true, pred),
-                     "balanced accuracy": balanced_accuracy_score(y_true, pred)})
-    return pd.DataFrame(rows)
+    return pd.DataFrame(Parallel(n_jobs=4)(
+        delayed(score_one_fold)(model, fold, c) for fold, c in zip(prepared, cutoffs)))
 
 
 def record(log, name, scores, floor, estimate):
