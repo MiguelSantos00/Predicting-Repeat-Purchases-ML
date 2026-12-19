@@ -103,6 +103,7 @@ notebooks and not versioned.
 | `Homework_Group06_v02.csv` | Without `random_noise`, `Total Portes` and purchase year | 0.7818 |
 | `Homework_Group06_v03.csv` | v02 with cutoff 0.40 (homework final) | 0.7915 |
 | `Final_Group06_v01.csv` | Final project, provisional: logistic regression at default settings, cutoff 0.5 | sealed until the final choice |
+| `Final_Group06_v02.csv` | v01 with the cutoff found on the folds, 0.41 | sealed until the final choice |
 
 Each file contains one prediction for each of the 986 test IDs, in the
 `sample_submission.csv` format (`ID`, `repeat_purchase_90d`).

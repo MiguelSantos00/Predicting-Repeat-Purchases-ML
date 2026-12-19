@@ -8,7 +8,8 @@ Most of it is adapted from the course practicals:
   grouping, scikit-learn's TargetEncoder and no selection step.
 - prepared_folds, fold_scores and record: weeks 6 and 13, with no test column,
   because the holdout is scored once, in Evaluation.
-- inner_cutoff: the cutoff search of week 5, run on the inner folds.
+- inner_cutoff and search_cutoff: the cutoff search of week 5, run on the inner
+  folds and on the validation blocks.
 The main change is the folds. They follow the purchase dates and keep a 90-day
 gap, instead of random stratified splits, because test purchases are later.
 """
@@ -502,36 +503,87 @@ def inner_cutoff(model, X, y, recipe=None):
     return CUTOFFS[int(np.argmax(f1))]
 
 
-def score_one_fold(model, fold, cutoff):
-    """Fit a copy of `model` on one prepared fold and return its scores."""
+def predict_one_fold(model, fold):
+    """Fit a copy of `model` on one prepared fold and predict both sides."""
     fitted = clone(model).fit(fold["X_fit"], fold["y_fit"])
     select = (fitted.named_steps.get("select") if isinstance(fitted, Pipeline)
               else None)
     inputs = (int(select.get_support().sum())
               if select not in (None, "passthrough") else fold["X_fit"].shape[1])
-    train_prob = fitted.predict_proba(fold["X_fit"])[:, 1]
-    prob = fitted.predict_proba(fold["X_score"])[:, 1]
-    y_true, pred = fold["y_score"], (prob > cutoff).astype(int)
     return {"inputs": inputs,
-            "train F1": f1_score(fold["y_fit"], (train_prob > cutoff).astype(int)),
-            "F1": f1_score(y_true, pred),
-            "AUC": roc_auc_score(y_true, prob),
-            "precision": precision_score(y_true, pred, zero_division=0),
-            "recall": recall_score(y_true, pred),
-            "balanced accuracy": balanced_accuracy_score(y_true, pred)}
+            "train_prob": fitted.predict_proba(fold["X_fit"])[:, 1],
+            "prob": fitted.predict_proba(fold["X_score"])[:, 1]}
 
 
-def fold_scores(model, prepared, cutoff=0.5):
-    """Fit a copy of `model` on each prepared fold and score both sides.
+def fold_predictions(model, prepared):
+    """The model's probabilities on every fold. Four folds run at a time."""
+    return Parallel(n_jobs=4)(delayed(predict_one_fold)(model, fold) for fold in prepared)
+
+
+def scores_at(predictions, prepared, cutoff=0.5):
+    """Score the output of fold_predictions at a cutoff, without refitting.
 
     A purchase counts as a predicted repeat when its probability is above the
     cutoff: one number for every fold, or a list with one per fold. One row per
-    fold: the inputs the model saw, the training F1 and the validation F1, AUC,
-    precision, recall and balanced accuracy. Four folds run at a time.
+    fold: the inputs the model saw, the cutoff, the training F1 and the
+    validation F1, AUC, precision, recall and balanced accuracy.
     """
     cutoffs = cutoff if np.ndim(cutoff) else [cutoff] * len(prepared)
-    return pd.DataFrame(Parallel(n_jobs=4)(
-        delayed(score_one_fold)(model, fold, c) for fold, c in zip(prepared, cutoffs)))
+    rows = []
+    for fold, made, cut in zip(prepared, predictions, cutoffs):
+        y_true, prob = fold["y_score"], made["prob"]
+        pred = (prob > cut).astype(int)
+        rows.append({"inputs": made["inputs"], "cutoff": cut,
+                     "train F1": f1_score(fold["y_fit"], (made["train_prob"] > cut).astype(int)),
+                     "F1": f1_score(y_true, pred),
+                     "AUC": roc_auc_score(y_true, prob),
+                     "precision": precision_score(y_true, pred, zero_division=0),
+                     "recall": recall_score(y_true, pred),
+                     "balanced accuracy": balanced_accuracy_score(y_true, pred)})
+    return pd.DataFrame(rows)
+
+
+def fold_scores(model, prepared, cutoff=0.5):
+    """Fit a copy of `model` on each prepared fold and score it at a cutoff."""
+    return scores_at(fold_predictions(model, prepared), prepared, cutoff)
+
+
+# The cutoff search goes from coarse to fine: every 0.1, then every 0.01
+# within 0.1 of the best one.
+COARSE_CUTOFFS = np.round(np.arange(0.1, 1.0, 0.1), 1)
+
+
+def fine_cutoffs(center):
+    """Cutoffs every 0.01 within 0.1 of `center`."""
+    around = np.round(np.arange(center - 0.1, center + 0.101, 0.01), 2)
+    return around[(around > 0) & (around < 1)]
+
+
+def mean_f1(y_blocks, prob_blocks, cutoffs):
+    """The F1 at each cutoff, averaged over the validation blocks."""
+    by_block = []
+    for y, prob in zip(y_blocks, prob_blocks):
+        # One column per cutoff; F1 = 2 hits / (predicted repeats + actual repeats).
+        predicted = np.asarray(prob)[:, None] > np.asarray(cutoffs)
+        hits = predicted[np.asarray(y) == 1].sum(axis=0)
+        by_block.append(2 * hits / (predicted.sum(axis=0) + np.sum(y)))
+    return np.mean(by_block, axis=0)
+
+
+def search_cutoff(y_blocks, prob_blocks):
+    """The cutoff with the highest mean F1 over the blocks, from coarse to fine."""
+    coarse = COARSE_CUTOFFS[mean_f1(y_blocks, prob_blocks, COARSE_CUTOFFS).argmax()]
+    fine = fine_cutoffs(coarse)
+    return float(fine[mean_f1(y_blocks, prob_blocks, fine).argmax()])
+
+
+def earlier_cutoffs(y_blocks, prob_blocks):
+    """One cutoff per block, searched on the blocks before it only.
+
+    The first block has none before it and keeps 0.5.
+    """
+    return [0.5] + [search_cutoff(y_blocks[:k], prob_blocks[:k])
+                    for k in range(1, len(y_blocks))]
 
 
 def record(log, name, scores, floor, estimate):
