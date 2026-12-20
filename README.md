@@ -1,7 +1,7 @@
 # Predicting Repeat Purchases
 
 Binary classification of whether a wholesale customer makes another purchase
-within 90 days of the current one. Group 06 homework for Machine Learning
+within 90 days of the current one. Group 06 project for Machine Learning
 2026/27 (NOVA IMS), structured with CRISP-DM.
 
 Each observation is a purchase occasion (`ID`); a customer (`customer_id`) can
@@ -11,17 +11,25 @@ used on Kaggle.
 
 ## Results
 
-Final model: **random forest with L1 feature selection and a 0.40 decision
+Chosen model: **logistic regression at its default settings, with a 0.41
 cutoff**.
 
-| Model | Development F1 (3 folds) | Holdout F1 | Precision | Recall | Accuracy |
-|---|---:|---:|---:|---:|---:|
-| Majority-class baseline | 0.7044 | 0.7525 | 0.6032 | 1.0000 | 0.6032 |
-| Random forest + L1, cutoff 0.5 | 0.7388 | 0.7818 | 0.7979 | 0.7663 | 0.7419 |
-| **Random forest + L1, cutoff 0.40** | **0.7451** | **0.7915** | **0.7209** | **0.8774** | **0.7211** |
+Mean scores over ten half-year validation blocks, 2018 to 2022. Each block is
+predicted by a model trained only on earlier purchases, and tuned models are
+scored on blocks that took no part in choosing their settings.
 
-Holdout confusion matrix: TN = 249, FP = 266, FN = 96, TP = 687. The lower
-cutoff trades accuracy for recall, which improves F1.
+| Model | F1 | AUC |
+|---|---:|---:|
+| Floor: every customer comes back | 0.699 | 0.500 |
+| **Logistic regression, default settings** | **0.740** | **0.788** |
+| RBF support vector machine, tuned | 0.744 | 0.792 |
+| Random forest, tuned | 0.742 | 0.790 |
+| Vote of the thirteen tuned models | 0.742 | 0.795 |
+
+The differences in F1 between these four models are smaller than the variation
+between blocks, so the rule set in advance keeps the smallest model. The holdout
+is still closed: it is scored once, after the final choice, and its result will
+be added here.
 
 ## Approach
 
@@ -29,67 +37,65 @@ cutoff trades accuracy for recall, which improves F1.
 records (`data/raw/`). Ten exact duplicates and 55 undated records without
 purchase information are removed, leaving 6,469 training purchases.
 
-**Validation.** The test set lies after the training period, so validation is
-chronological:
+**Validation.** The test purchases come after the training period, so
+validation follows the dates:
 
-- Holdout: the latest ~20% of dated purchases (1,298, from 17 June 2023).
-- Development: 5,024 purchases up to 18 March 2023.
-- A 90-day gap (147 purchases) separates the two, so every development label
-  is known before the holdout starts.
-- Model selection uses three expanding temporal folds inside development,
-  each with its own 90-day gap. The holdout is not used for any choice.
+- Holdout: the latest 20% of dated purchases (1,298, from 17 June 2023), used
+  once, at the end.
+- Development: 5,024 purchases up to 18 March 2023. A 90-day gap (147 purchases)
+  separates the two, so every training outcome is known before the holdout
+  starts.
+- Ten half-year blocks inside development, each trained on the purchases made at
+  least 90 days before it.
+- Settings are tuned on three more half-years inside each training part.
 
-**Cleaning.** Invalid negative values and a repeated `1e9` placeholder are set to
-missing. Historical averages inconsistent with total spend / purchase count are
-recalculated; impossible historical maxima and annual spend are set to missing.
-Large but consistent amounts are kept.
+Every option is compared block by block with the current choice. It counts as
+better only when the mean difference is above two standard errors.
 
-**Feature selection.**
+**Preparation.** Negative gaps and amounts, a repeated `1e9` placeholder and
+values that contradict other fields are set to missing, and historical averages
+are recalculated from total spend and purchase count. Eight features are added
+from the purchase and the customer's history. The learned steps are fitted
+inside each training part: median fill, a `Missing` level for labels, `log1p` on
+amounts, target encoding and min-max scaling. Each choice was compared with its
+alternatives on the ten blocks.
 
-- Identifiers, the empty `customer_type`, company name, address, street and
-  postal code are excluded.
-- Statistical tests on development data (ANOVA, Mann-Whitney U, mutual
-  information, chi-square with Cramér's V) show no relationship for
-  `random_noise` and `Total Portes`, which are removed.
-- The purchase year is excluded: test purchases fall in 2025-2026, after all
-  training data, so year effects cannot transfer.
-- L1-regularised logistic regression (`C=0.1`) selects inputs inside each
-  training fold: 52 of 273 on the full development set.
+**Models.** Thirteen models from eight families: logistic regression, Bayes
+(naive Bayes and LDA), KNN, decision tree, averaged trees (bagging and random
+forest), boosting (AdaBoost, gradient boosting and histogram gradient boosting),
+a neural network and support vector machines (linear and RBF). Each is scored at
+its default settings and tuned, 665 candidates in all. The tuned models are then
+combined by voting, stacking and blending.
 
-**Preprocessing** (fitted on each training fold only): median imputation with
-missing-value flags, a `Missing` category for text, `log1p` on monetary
-variables, standard scaling, and one-hot encoding with categories below 20
-occurrences pooled.
+**Feature selection.** Filter, wrapper and embedded rules, one after the other
+and by a two-of-three vote. None beats using all 52 inputs beyond the noise.
 
-**Models.** Logistic regression (`C=1`), decision tree (`max_depth=5`,
-`min_samples_leaf=20`) and random forest (200 trees, `min_samples_leaf=5`), each
-with all inputs and with the L1 subset, against a majority-class baseline.
-Every model is evaluated at cutoffs from 0.20 to 0.60. The two random forests
-tie at 0.40 (0.7457 without selection, 0.7451 with L1, well within the fold
-standard deviation of about 0.013); the L1 version is kept as the simpler model.
-Hyperparameters were fixed in advance, not tuned.
+**Cutoff.** Searched from 0.1 steps down to 0.01 for every model. Each block is
+scored with the cutoff found on earlier purchases whose outcomes were known.
 
-**Deployment.** The pipeline is refitted on all 6,469 training purchases
-(299 inputs, 56 kept by L1) and applied to the test set with the 0.40 cutoff:
-767 predicted repeats and 219 non-repeats.
+**Open-ended section.** Which inputs carry the signal, whether more features
+help, seven ways to make folds, how the score holds over 16 months, and how much
+a leak would raise it.
+
+**Deployment.** The chosen pipeline is refitted on all 6,469 training purchases
+and predicts 690 repeats among the 986 test purchases.
 
 ## Repository structure
 
 ```text
 data/raw/                  Original competition files (unchanged)
 notebooks/
-  01_Business_Understanding.ipynb
-  02_Data_Understanding.ipynb   Data quality, chronology, statistical tests
-  03_Data_Preparation.ipynb     Cleaning, split, imputation, scaling, encoding
-  04_Modeling.ipynb             Temporal CV, classifiers, L1 selection, cutoffs
-  05_Evaluation.ipynb           Holdout metrics, errors, customer groups
-  06_Open_Ended.ipynb           Feature groups, extra features, random folds
-  07_Deployment.ipynb           Full refit and submission file
-  project_helpers.py            Shared folds, preparation pipeline, comparisons
-results/                   Fold scores of every model and the evaluation results
+  01_Business_Understanding.ipynb   Task, objectives and assessment
+  02_Data_Understanding.ipynb       Data quality, dates, relationships, leakage
+  03_Data_Preparation.ipynb         Cleaning, encoding, scaling and features
+  04_Modeling.ipynb                 Models, cutoff, selection, tuning, combining
+  05_Evaluation.ipynb               Model choice, errors, curves and odds ratios
+  06_Open_Ended.ipynb               Signal, sales seasons, folds and leaks
+  07_Deployment.ipynb               Full refit and submission file
+  project_helpers.py                Shared folds, preparation and comparisons
+results/                   Fold scores, search tables and evaluation results
 submissions/               Versioned Kaggle submissions
-reports/                   Two-page homework report (PDF)
-assigment instructions/    Project and homework briefs
+assigment instructions/    Project brief
 ```
 
 `data/clean/` and the saved models (`results/*.joblib`) are generated by the
@@ -97,16 +103,15 @@ notebooks and not versioned.
 
 ## Submissions
 
-| File | Description | Holdout F1 |
-|---|---|---:|
-| `Homework_Group06_v01.csv` | All variables, cutoff 0.5 | 0.7778 |
-| `Homework_Group06_v02.csv` | Without `random_noise`, `Total Portes` and purchase year | 0.7818 |
-| `Homework_Group06_v03.csv` | v02 with cutoff 0.40 (homework final) | 0.7915 |
-| `Final_Group06_v01.csv` | Final project, provisional: logistic regression at default settings, cutoff 0.5 | sealed until the final choice |
-| `Final_Group06_v02.csv` | v01 with the cutoff found on the folds, 0.41 | sealed until the final choice |
+| File | Description |
+|---|---|
+| `Final_Group06_v01.csv` | Logistic regression at its default settings, cutoff 0.5 |
+| `Final_Group06_v02.csv` | The same model with the cutoff found on the ten blocks, 0.41 |
+| `Final_Group06_v03.csv` | Vote of the thirteen tuned models, cutoff 0.37 |
 
 Each file contains one prediction for each of the 986 test IDs, in the
-`sample_submission.csv` format (`ID`, `repeat_purchase_90d`).
+`sample_submission.csv` format (`ID`, `repeat_purchase_90d`). Notebook 07
+produces version 02; version 03 was a trial and is not written by the notebooks.
 
 ## Reproducing the results
 
@@ -120,20 +125,27 @@ conda activate machine_learning
 ```
 
 Run the notebooks in order (01 to 07) from the `notebooks/` directory, each in a
-fresh kernel. Notebook 03 starts from the raw data; random seeds are fixed, so
-the results and submission are reproducible.
+fresh kernel. Random seeds are fixed. Notebook 04 takes about 20 minutes and
+notebook 06 about 10, on a computer with eight threads.
+
+The longest searches are switched off and read their saved tables from
+`results/`. To repeat them, set these to `True`:
+
+| Notebook | Switch | Time |
+|---|---|---|
+| 04 | `RUN_SEARCHES` | Over an hour |
+| 06 | `RUN_FOLD_METHODS` | About 10 minutes |
+| 06 | `RUN_ENSEMBLE_SEARCH` | About 15 minutes |
 
 ## Limitations
 
-- First purchases are the weakest group: with no purchase history, the model
-  finds 5 of the 12 repeat purchases among the 44 first purchases in the holdout.
-- The holdout is a single later period, and an earlier group exploration used
-  the full training file, so it is not completely untouched.
+- First purchases are the weakest group: with no history, the model ranks them
+  no better than chance (AUC 0.51).
+- Many customers return just after day 90, and a few days decide their outcome.
+- The best models are closer to each other than the validation can tell.
+- The holdout was already scored once, for an earlier model, so it is not a
+  completely untouched period.
 - Customers appear in many rows, so scores are per purchase, not per customer.
-- Cleaning assumes the supplied total spend and purchase counts are reliable.
-
-The final project (due 22 December 2026) extends this work with at least five
-taught algorithms, hyperparameter optimisation and an additional investigation.
 
 ## Authors
 

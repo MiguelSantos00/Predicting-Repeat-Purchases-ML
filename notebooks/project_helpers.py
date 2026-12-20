@@ -21,6 +21,7 @@ import pandas as pd
 from joblib import Parallel, delayed
 from sklearn.base import BaseEstimator, TransformerMixin, clone
 from sklearn.experimental import enable_iterative_imputer  # noqa: F401
+from sklearn.feature_selection import SelectorMixin
 from sklearn.impute import IterativeImputer, KNNImputer, MissingIndicator, SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (balanced_accuracy_score, f1_score, precision_score,
@@ -453,6 +454,84 @@ def pick(board, reference):
 
 
 # -------------------------------------------------------------------------
+# Feature selection rules (adapted from week 4)
+# -------------------------------------------------------------------------
+
+class CorrelationFilter(SelectorMixin, BaseEstimator):
+    """Keep up to `k` inputs by relevance, skipping near-copies of kept ones.
+
+    Relevance is the absolute correlation with the 0/1 outcome. An input is
+    skipped when it correlates above `redundancy` with one already kept. None
+    removes either limit.
+    """
+
+    def __init__(self, k=None, redundancy=None):
+        self.k = k
+        self.redundancy = redundancy
+
+    def fit(self, X, y):
+        """Choose the inputs on these rows."""
+        X = np.asarray(X, dtype=float)
+        self.n_features_in_ = X.shape[1]
+        # A constant input has no correlation; it counts as 0.
+        with np.errstate(invalid="ignore", divide="ignore"):
+            between = np.nan_to_num(np.abs(np.corrcoef(np.column_stack([X, y]), rowvar=False)))
+        relevance, between = between[-1, :-1], between[:-1, :-1]
+        keep = []
+        for candidate in np.argsort(relevance, kind="stable")[::-1]:
+            if len(keep) == self.k:
+                break
+            if self.redundancy is not None and any(
+                    between[candidate, chosen] > self.redundancy for chosen in keep):
+                continue
+            keep.append(int(candidate))
+        self.support_ = np.isin(np.arange(X.shape[1]), keep)
+        return self
+
+    def _get_support_mask(self):
+        return self.support_
+
+
+class Sequence(SelectorMixin, BaseEstimator):
+    """Apply (name, rule) stages in turn, each to the inputs the previous one kept."""
+
+    def __init__(self, stages):
+        self.stages = stages
+
+    def fit(self, X, y):
+        """Fit each stage on the inputs still kept."""
+        X = np.asarray(X, dtype=float)
+        self.n_features_in_ = X.shape[1]
+        support = np.ones(X.shape[1], dtype=bool)
+        for _, stage in self.stages:
+            support[np.flatnonzero(support)] = clone(stage).fit(X[:, support], y).get_support()
+        self.support_ = support
+        return self
+
+    def _get_support_mask(self):
+        return self.support_
+
+
+class Vote(SelectorMixin, BaseEstimator):
+    """Keep the inputs that at least `minimum` of the (name, rule) members select."""
+
+    def __init__(self, members, minimum=2):
+        self.members = members
+        self.minimum = minimum
+
+    def fit(self, X, y):
+        """Fit every member on the same rows and count the votes."""
+        self.n_features_in_ = X.shape[1]
+        self.votes_ = np.array([clone(member).fit(X, y).get_support()
+                                for _, member in self.members])
+        self.support_ = self.votes_.sum(axis=0) >= self.minimum
+        return self
+
+    def _get_support_mask(self):
+        return self.support_
+
+
+# -------------------------------------------------------------------------
 # Scoring models on the folds (adapted from weeks 6 and 13)
 # -------------------------------------------------------------------------
 
@@ -577,13 +656,28 @@ def search_cutoff(y_blocks, prob_blocks):
     return float(fine[mean_f1(y_blocks, prob_blocks, fine).argmax()])
 
 
-def earlier_cutoffs(y_blocks, prob_blocks):
-    """One cutoff per block, searched on the blocks before it only.
+def known_rows(prepared, k):
+    """For each block before block `k`, which of its purchases fold `k` trains on.
+
+    A fold leaves out the 90 days before its block, whose outcomes are not
+    known yet, so a choice made on these rows uses nothing the fold could not.
+    """
+    trained_on = prepared[k]["y_fit"].index
+    return [fold["y_score"].index.isin(trained_on) for fold in prepared[:k]]
+
+
+def earlier_cutoffs(prepared, predictions):
+    """One cutoff per block, searched on the earlier blocks' known purchases.
 
     The first block has none before it and keeps 0.5.
     """
-    return [0.5] + [search_cutoff(y_blocks[:k], prob_blocks[:k])
-                    for k in range(1, len(y_blocks))]
+    cutoffs = [0.5]
+    for k in range(1, len(prepared)):
+        rows = known_rows(prepared, k)
+        cutoffs.append(search_cutoff(
+            [fold["y_score"].to_numpy()[known] for fold, known in zip(prepared, rows)],
+            [made["prob"][known] for made, known in zip(predictions, rows)]))
+    return cutoffs
 
 
 def record(log, name, scores, floor, estimate):
