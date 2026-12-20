@@ -24,7 +24,7 @@ scored on blocks that took no part in choosing their settings.
 | **Logistic regression, default settings** | **0.740** | **0.788** |
 | RBF support vector machine, tuned | 0.744 | 0.792 |
 | Random forest, tuned | 0.742 | 0.790 |
-| Vote of the thirteen tuned models | 0.742 | 0.795 |
+| Vote of the thirteen tuned models | 0.735 | 0.795 |
 
 The differences in F1 between these four models are smaller than the variation
 between blocks, so the rule set in advance keeps the smallest model. The holdout
@@ -111,7 +111,8 @@ notebooks and not versioned.
 
 Each file contains one prediction for each of the 986 test IDs, in the
 `sample_submission.csv` format (`ID`, `repeat_purchase_90d`). Notebook 07
-produces version 02; version 03 was a trial and is not written by the notebooks.
+produces version 02. Version 03 was a trial: it is not written by the notebooks,
+and it was made before the neural network's search was widened.
 
 ## Reproducing the results
 
