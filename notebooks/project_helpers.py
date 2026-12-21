@@ -2,6 +2,9 @@
 
 Most of it is adapted from the course practicals:
 - CleaningLog: the practicals' course helpers, without the JSON export.
+- The row rules (invalid values, rebuilt averages, the eight features): chosen
+  in Data Preparation, kept here so that Deployment applies the same steps to
+  new purchases, as the practicals carry their cleaning forward (weeks 3 and 4).
 - ProportionalImputer and outside_fences: week 3.
 - heldout_f1 and paired_delta: week 4.
 - FoldPreprocessor: week 13, adapted with missing-value flags, rare-category
@@ -10,6 +13,8 @@ Most of it is adapted from the course practicals:
   because the holdout is scored once, in Evaluation.
 - inner_cutoff and search_cutoff: the cutoff search of week 5, run on the inner
   folds and on the validation blocks.
+- DatedStack: the course stacking (FoldStacking, week 11), with blocks in date
+  order instead of shuffled folds.
 The main change is the folds. They follow the purchase dates and keep a 90-day
 gap, instead of random stratified splits, because test purchases are later.
 """
@@ -19,13 +24,13 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
-from sklearn.base import BaseEstimator, TransformerMixin, clone
+from sklearn.base import BaseEstimator, ClassifierMixin, TransformerMixin, clone
 from sklearn.experimental import enable_iterative_imputer  # noqa: F401
 from sklearn.feature_selection import SelectorMixin
 from sklearn.impute import IterativeImputer, KNNImputer, MissingIndicator, SimpleImputer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import (balanced_accuracy_score, f1_score, precision_score,
-                             recall_score, roc_auc_score)
+from sklearn.metrics import (average_precision_score, balanced_accuracy_score, f1_score,
+                             log_loss, precision_score, recall_score, roc_auc_score)
 from sklearn.model_selection import StratifiedKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import (MinMaxScaler, OneHotEncoder, OrdinalEncoder,
@@ -43,6 +48,8 @@ MONEY = ["Total a Pagar", "Total Bruto", "Total Liquido", "Total Imp_",
          "prior_std_purchase_value", "spend_30d", "spend_90d", "spend_180d",
          "spend_365d", "value_per_line"]
 
+# The eight features proposed in Data Understanding. They are added to the
+# cleaned files; Data Preparation tests whether the model uses them (New features).
 FEATURES = ["gap_ratio", "gap_z", "spend_share_90d", "count_share_90d",
             "purchases_per_year", "margin", "discount_share", "value_per_line"]
 
@@ -56,19 +63,16 @@ RECIPE = {
     "numeric": ["Total a Pagar", "Total Bruto", "Total Liquido", "Total Imp_",
                 "Total Portes", "Total Desc_ Global", "Total Desc_ Linha", "Custo",
                 "N_ Detalhes", "invoice_count_current_purchase",
-                "days_since_previous_purchase", "customer_tenure_days",
+                "days_since_previous_purchase",
                 "prior_purchase_count", "prior_total_spend",
                 "prior_mean_purchase_value", "prior_std_purchase_value",
                 "prior_min_purchase_value", "prior_max_purchase_value",
                 "prior_mean_gap_days", "prior_std_gap_days", "purchase_count_30d",
                 "spend_30d", "purchase_count_90d", "spend_90d",
                 "purchase_count_180d", "spend_180d", "purchase_count_365d",
-                "spend_365d", "random_noise", "customer_since_year", *FEATURES],
-    "categorical": ["payment_type", "salesperson", "commercial_zone",
-                    "transport_method", "warehouse", "document_series",
-                    "country_or_region", "commercial_region", "island",
-                    "municipality", "city", "postal_area", "purchase_month",
-                    "purchase_weekday"],
+                "spend_365d"],
+    "categorical": ["payment_type", "salesperson", "transport_method", "warehouse",
+                    "purchase_month", "purchase_weekday"],
     # Learned steps, fitted inside each training fold.
     "fill": {"numeric": "median", "categorical": "own level"},
     "flags": False,
@@ -79,6 +83,95 @@ RECIPE = {
     "min_frequency": 20,     # one-hot and ordinal only
     "scaler": "min-max",
 }
+
+
+# -------------------------------------------------------------------------
+# Row rules (chosen in Data Preparation, applied to data/clean/ there and to
+# new purchases in Deployment). Each uses the values of its own row only.
+# -------------------------------------------------------------------------
+
+NEGATIVE = ["days_since_previous_purchase", "prior_mean_gap_days",
+            "prior_mean_purchase_value", "spend_365d"]
+INVALID = NEGATIVE + ["prior_max_purchase_value"]
+# An exact repeated code, not a size limit: in train it appears 16 times in the
+# historical average and 15 in annual spend, where the largest real values are
+# 72,937 and 522,933 (Data Understanding, Invalid values).
+PLACEHOLDER = 1_000_000_000
+CENT = 0.01  # rounding tolerance: amounts are recorded in cents
+
+
+def invalid_cells(frame):
+    """True where a value breaks a rule found in Data Understanding."""
+    bad = pd.DataFrame(False, index=frame.index, columns=INVALID)
+    for col in NEGATIVE:
+        bad[col] = frame[col] < 0
+    for col in ["prior_mean_purchase_value", "spend_365d"]:
+        bad[col] |= frame[col] == PLACEHOLDER
+    bad["spend_365d"] |= ((frame["spend_365d"] < frame["spend_180d"] - CENT)
+                          | (frame["spend_365d"] > frame["prior_total_spend"] + CENT))
+    bad["prior_max_purchase_value"] = (frame["prior_max_purchase_value"]
+                                       > frame["prior_total_spend"] + CENT)
+    return bad
+
+
+def treat_invalid(frame, how):
+    """Blank, clip or flag the invalid cells. "drop" changes nothing here:
+    those rows leave the training side in the fold loop."""
+    frame = frame.copy()
+    bad = invalid_cells(frame)
+    if how == "blank":
+        frame[INVALID] = frame[INVALID].mask(bad)
+    elif how == "clip":
+        # A 1e9 average has no valid value to clip to; it is rebuilt below.
+        mean = frame["prior_mean_purchase_value"]
+        frame["prior_mean_purchase_value"] = mean.mask(mean == PLACEHOLDER)
+        frame[NEGATIVE] = frame[NEGATIVE].clip(lower=0)
+        frame["prior_max_purchase_value"] = frame["prior_max_purchase_value"].clip(
+            upper=frame["prior_total_spend"])
+        frame["spend_365d"] = frame["spend_365d"].clip(
+            lower=frame["spend_180d"], upper=frame["prior_total_spend"])
+    elif how == "flag":
+        frame = frame.join(bad.add_suffix("_invalid").astype(int))
+    return frame
+
+
+def rebuild_means(frame):
+    """Replace missing or inconsistent averages with total spend / purchase count."""
+    frame = frame.copy()
+    mean = frame["prior_total_spend"] / frame["prior_purchase_count"].replace(0, np.nan)
+    bad = (frame["prior_mean_purchase_value"] - mean).abs() > CENT
+    frame.loc[bad, "prior_mean_purchase_value"] = np.nan
+    frame["prior_mean_purchase_value"] = frame["prior_mean_purchase_value"].fillna(mean)
+    return frame
+
+
+def ratio(a, b):
+    return a / b.replace(0, np.nan)
+
+
+def add_features(df):
+    """The eight features explored in Data Understanding."""
+    df = df.copy()
+    df["gap_ratio"] = ratio(df["days_since_previous_purchase"], df["prior_mean_gap_days"])
+    df["gap_z"] = ratio(df["days_since_previous_purchase"] - df["prior_mean_gap_days"],
+                        df["prior_std_gap_days"])
+    df["spend_share_90d"] = ratio(df["spend_90d"], df["spend_365d"])
+    df["count_share_90d"] = ratio(df["purchase_count_90d"], df["purchase_count_365d"])
+    df["purchases_per_year"] = ratio(df["prior_purchase_count"],
+                                     df["customer_tenure_days"] / 365.25)
+    df["margin"] = ratio(df["Total Liquido"] - df["Custo"], df["Total Liquido"])
+    df["discount_share"] = ratio(df["Total Desc_ Global"] + df["Total Desc_ Linha"],
+                                 df["Total Bruto"])
+    df["value_per_line"] = ratio(df["Total Liquido"], df["N_ Detalhes"])
+    return df
+
+
+def clean_rows(frame, recipe):
+    """All row rules, in order."""
+    if recipe["zero_cost"] == "blank":
+        frame = frame.assign(Custo=frame["Custo"].mask(frame["Custo"] == 0))
+    frame = treat_invalid(frame, recipe["invalid"])
+    return add_features(rebuild_means(frame))
 
 
 # -------------------------------------------------------------------------
@@ -366,6 +459,10 @@ class FoldPreprocessor(TransformerMixin, BaseEstimator):
         if make is not None and self.encoder_ is not None and encoding != "one-hot":
             self.label_scaler_ = make().fit(labels)
             labels = self.label_scaler_.transform(labels)
+            # Optional: codes of new purchases are clipped to the range seen in
+            # training, as the practicals clip to training limits (week 3).
+            if self.recipe.get("clip_codes") and hasattr(self.label_scaler_, "clip"):
+                self.label_scaler_.clip = True
 
         names = (list(self.encoder_.get_feature_names_out(self.categorical_))
                  if encoding == "one-hot" and self.encoder_ is not None
@@ -400,12 +497,13 @@ class FoldPreprocessor(TransformerMixin, BaseEstimator):
 # -------------------------------------------------------------------------
 
 def heldout_f1(frame, y, folds, recipe, rows=None):
-    """F1 on each fold's validation rows, one row per fold.
+    """F1 and AUC on each fold's validation rows, one row per fold.
 
     `rows(train, valid, recipe)` applies the row-level treatment under test;
     it may drop training rows, never validation rows. FoldPreprocessor then
     fits every learned step on the training rows only. The model is a plain
-    logistic regression: a measuring instrument, not a result.
+    logistic regression: a measuring instrument, not a result. F1 uses the
+    cutoff of 0.5; AUC (week 5) needs no cutoff.
     """
     out = []
     for train_at, valid_at in folds:
@@ -418,8 +516,10 @@ def heldout_f1(frame, y, folds, recipe, rows=None):
         A_valid = prep.transform(valid)
         model = LogisticRegression(max_iter=1000, random_state=RANDOM_STATE)
         model.fit(A_train, y_train)
+        y_valid = y.loc[valid.index]
         out.append({"n": A_train.shape[1],
-                    "F1": f1_score(y.loc[valid.index], model.predict(A_valid))})
+                    "F1": f1_score(y_valid, model.predict(A_valid)),
+                    "AUC": roc_auc_score(y_valid, model.predict_proba(A_valid)[:, 1])})
     return pd.DataFrame(out)
 
 
@@ -437,20 +537,55 @@ def paired_delta(scores, reference):
 
 
 def compare(runs, reference):
-    """One row per option: mean F1 and the paired difference from `reference`."""
+    """One row per option: mean F1 and the paired difference from `reference`.
+
+    When every run counts the model's inputs (`n`), their mean over the folds
+    comes first. When every run also has AUC, its mean, paired difference and
+    verdict follow, as a check that does not depend on the cutoff.
+    """
+    with_auc = all("AUC" in run for run in runs.values())
+    with_inputs = all("n" in run for run in runs.values())
     board = {}
     for name, run in runs.items():
-        board[name] = {"F1": run["F1"].mean(),
-                       **paired_delta(run["F1"], runs[reference]["F1"])}
+        board[name] = {"inputs": run["n"].mean()} if with_inputs else {}
+        board[name].update({"F1": run["F1"].mean(),
+                            **paired_delta(run["F1"], runs[reference]["F1"])})
+        if with_auc:
+            auc = paired_delta(run["AUC"], runs[reference]["AUC"])
+            board[name].update({"AUC": run["AUC"].mean(), "dAUC": auc["dF1"],
+                                "AUC verdict": auc["verdict"]})
     board = pd.DataFrame(board).T
     board.loc[reference, ["dF1", "SEM", "wins", "verdict"]] = ["", "", "", "current choice"]
+    if with_auc:
+        board.loc[reference, ["dAUC", "AUC verdict"]] = ["", ""]
     return board
 
 
 def pick(board, reference):
-    """The best option that beats `reference` beyond the noise, else `reference`."""
+    """The best option that beats `reference` beyond the noise in F1, else `reference`.
+
+    When several do, those that also rank better beyond the noise in AUC come
+    first, because AUC needs no cutoff; the highest F1 among them wins.
+    """
     better = board[board["verdict"] == "better"]
+    if "AUC verdict" in board and (better["AUC verdict"] == "better").any():
+        better = better[better["AUC verdict"] == "better"]
     return better["F1"].astype(float).idxmax() if len(better) else reference
+
+
+def pick_columns(board, reference):
+    """For a choice of columns: an option better beyond the noise wins as in `pick`;
+    otherwise the option with the fewest inputs that is worse beyond the noise in
+    neither F1 nor AUC. With equal scores the simpler model is preferred (week 2).
+    """
+    better = pick(board, reference)
+    if better != reference:
+        return better
+    level = board[(board["verdict"] != "worse") & (board["AUC verdict"] != "worse")]
+    fewest = level["inputs"].astype(float).min()
+    if board.loc[reference, "inputs"] == fewest:
+        return reference
+    return level.loc[level["inputs"] == fewest, "F1"].astype(float).idxmax()
 
 
 # -------------------------------------------------------------------------
@@ -697,3 +832,210 @@ def record(log, name, scores, floor, estimate):
     log[:] = [old for old in log if old["model"] != name]
     log.append(row)
     return pd.DataFrame(log).set_index("model").round(4)
+
+
+# -------------------------------------------------------------------------
+# What a search or a stack ranks candidates by (weeks 5 and 13)
+# -------------------------------------------------------------------------
+
+def neg_log_loss(y_true, prob):
+    """Log loss with its sign changed, so that higher is better, as for the others."""
+    return -log_loss(y_true, prob, labels=[0, 1])
+
+
+def balanced_accuracy_at_half(y_true, prob):
+    """Balanced accuracy with the cutoff at 0.5."""
+    return balanced_accuracy_score(y_true, np.asarray(prob) > 0.5)
+
+
+def f1_at_half(y_true, prob):
+    """F1 with the cutoff at 0.5."""
+    return f1_score(y_true, np.asarray(prob) > 0.5)
+
+
+def f1_at_best_cutoff(y_true, prob):
+    """F1 at the cutoff, from 0.01 to 0.99, that gives these purchases the highest F1."""
+    return mean_f1([np.asarray(y_true)], [np.asarray(prob)], CUTOFFS).max()
+
+
+CHOOSERS = {"AUC": roc_auc_score, "average precision": average_precision_score,
+            "log loss": neg_log_loss, "balanced accuracy at 0.5": balanced_accuracy_at_half,
+            "F1 at 0.5": f1_at_half, "F1 at its best cutoff": f1_at_best_cutoff}
+
+
+# -------------------------------------------------------------------------
+# A stack in date order (the course's FoldStacking, week 11)
+# -------------------------------------------------------------------------
+
+# The values of C that the second model of a stack chooses from.
+STACK_CS = (0.01, 0.1, 1.0)
+
+
+def second_model(tables, outcomes, C, final_estimator=None):
+    """The stack's second model on the members' probabilities.
+
+    A logistic regression with this C, or, when `final_estimator` is given, a copy
+    of it (C is then not used), as the practicals' `final_estimator` (week 11).
+    """
+    model = (LogisticRegression(C=C, max_iter=5000) if final_estimator is None
+             else clone(final_estimator))
+    return model.fit(np.vstack(tables), np.concatenate(outcomes))
+
+
+def stack_in_date_order(tables, outcomes, dates, starts, gap=90, Cs=STACK_CS, scoring="AUC",
+                        final_estimator=None):
+    """The second model of a stack, learned in date order from its members' predictions.
+
+    `tables[j]` holds the members' probabilities (one column each) for the
+    purchases of block j the stack may learn from, `outcomes[j]` their outcomes,
+    `dates[j]` their dates and `starts[j]` the block's first day. Each block is
+    predicted by a second model fitted on the purchases of the earlier blocks
+    known when it starts (dated at least `gap` days before); the first block, with
+    none before it, by the members' mean. C is chosen the same way: the value with
+    the best mean score (`scoring`, one of CHOOSERS) over the earlier blocks, ties
+    going to the smaller C; with nothing to score yet, C keeps its default of 1.
+    With `final_estimator`, the second model is a copy of it and no C is chosen.
+
+    Returns the second model fitted on every block (None when there is no block),
+    its C (None with `final_estimator`), and each block's prediction as it would
+    have been made at the time.
+    """
+    if final_estimator is not None:
+        Cs = (None,)
+    score = CHOOSERS[scoring]
+    blocks = range(len(tables))
+    default = 1.0 if 1.0 in Cs else Cs[0]
+    if not len(tables):
+        return None, None, []
+
+    def known(i, j):
+        """Which purchases of block i are known when block j starts."""
+        return np.asarray(pd.DatetimeIndex(dates[i]) < starts[j] - pd.Timedelta(days=gap))
+
+    # Every block predicted, for each C, by a second model fitted on the blocks before it.
+    ahead = {C: [np.mean(tables[0], axis=1)] for C in Cs}
+    for C in Cs:
+        for j in blocks[1:]:
+            second = second_model([tables[i][known(i, j)] for i in range(j)],
+                                  [outcomes[i][known(i, j)] for i in range(j)], C,
+                                  final_estimator)
+            ahead[C].append(second.predict_proba(tables[j])[:, 1])
+
+    def choose(scored, rows):
+        """The C with the best mean score over these blocks, on these purchases."""
+        means = {}
+        for C in Cs:
+            values = [score(outcomes[i][rows(i)], ahead[C][i][rows(i)]) for i in scored
+                      if len(np.unique(outcomes[i][rows(i)])) == 2]
+            if values:
+                means[C] = np.mean(values)
+        return max(Cs, key=means.get) if means else default
+
+    made = [ahead[Cs[0]][0]]
+    for j in blocks[1:]:
+        made.append(ahead[choose(range(1, j), lambda i, j=j: known(i, j))][j])
+    C = choose(blocks[1:], lambda i: np.ones(len(outcomes[i]), dtype=bool))
+    return second_model(tables, outcomes, C, final_estimator), C, made
+
+
+def stack_on_folds(made, prepared, dates, starts, gap=90, Cs=STACK_CS, scoring="AUC",
+                   final_estimator=None):
+    """A stack's predictions on every fold, from its members' predictions.
+
+    `made(k, j)` returns the predictions (from predict_one_fold) of the members
+    fold k uses, fitted on fold j's training part, for every j up to k. Fold k's
+    block is predicted by the second model learned on the earlier blocks'
+    purchases that fold k trains on, which is what DatedStack learns from fold
+    k's training part, and its cutoff is searched on those blocks' predictions
+    as made at the time (the first block keeps 0.5). `dates` holds every
+    purchase's date and `starts` each block's first day. `final_estimator`, when
+    given, replaces the logistic regression as the second model.
+
+    Returns the predictions (as fold_predictions does), the cutoffs and each fold's C.
+    """
+    predictions, cutoffs, chosen = [], [], []
+    for k in range(len(prepared)):
+        rows = known_rows(prepared, k)
+        tables = [np.column_stack([one["prob"] for one in made(k, j)])[known]
+                  for j, known in enumerate(rows)]
+        outcomes = [prepared[j]["y_score"].to_numpy()[known] for j, known in enumerate(rows)]
+        when = [dates.loc[prepared[j]["y_score"].index[known]] for j, known in enumerate(rows)]
+        second, C, at_the_time = stack_in_date_order(tables, outcomes, when, starts[:k], gap,
+                                                     Cs, scoring, final_estimator)
+        own = made(k, k)
+        sides = {}
+        for side in ["train_prob", "prob"]:
+            table = np.column_stack([one[side] for one in own])
+            sides[side] = (table.mean(axis=1) if second is None
+                           else second.predict_proba(table)[:, 1])
+        predictions.append({"inputs": max(one["inputs"] for one in own), **sides})
+        cutoffs.append(0.5 if k == 0 else search_cutoff(outcomes, at_the_time))
+        chosen.append(C)
+    return predictions, cutoffs, chosen
+
+
+def member_probability(member, X_fit, y_fit, X_score):
+    """Fit a copy of one member and give its probabilities for other purchases."""
+    return clone(member).fit(X_fit, y_fit).predict_proba(X_score)[:, 1]
+
+
+class DatedStack(ClassifierMixin, BaseEstimator):
+    """The course's stacking (FoldStacking, week 11), with blocks in date order.
+
+    FoldStacking learns its second model from predictions made on shuffled
+    folds, so a member may predict purchases dated before the ones it learned
+    from. Here each half-year from `start` is predicted by members fitted on the
+    purchases dated at least `gap` days before it; the second model and its C
+    are learned from those predictions (stack_in_date_order); then the members
+    are refitted on every row. With no half-year to learn from, the stack is the
+    members' mean, like an equal vote. `final_estimator`, when given, replaces the
+    logistic regression as the second model, and no C is chosen.
+    """
+
+    def __init__(self, estimators, Cs=STACK_CS, scoring="AUC", start="2018-01-01", months=6,
+                 gap=90, n_jobs=None, final_estimator=None):
+        self.estimators = estimators
+        self.Cs = Cs
+        self.scoring = scoring
+        self.start = start
+        self.months = months
+        self.gap = gap
+        self.n_jobs = n_jobs
+        self.final_estimator = final_estimator
+
+    def fit(self, X, y):
+        """Learn the second model in date order, then refit the members on every row."""
+        y = pd.Series(np.asarray(y), index=X.index)
+        dates = pd.to_datetime(X["purchase_date"])
+        edges = pd.date_range(self.start, dates.max() + pd.DateOffset(months=self.months),
+                              freq=f"{self.months}MS")
+        blocks = []
+        for first, stop in zip(edges[:-1], edges[1:]):
+            at = np.flatnonzero((dates >= first) & (dates < stop))
+            before = np.flatnonzero(dates < first - pd.Timedelta(days=self.gap))
+            if len(at) and len(before):
+                blocks.append((first, before, at))
+        probs = Parallel(n_jobs=self.n_jobs)(
+            delayed(member_probability)(member, X.iloc[before], y.iloc[before], X.iloc[at])
+            for _, before, at in blocks for _, member in self.estimators)
+        size = len(self.estimators)
+        tables = [np.column_stack(probs[j * size:(j + 1) * size]) for j in range(len(blocks))]
+        self.second_, self.C_, _ = stack_in_date_order(
+            tables, [y.iloc[at].to_numpy() for _, _, at in blocks],
+            [dates.iloc[at] for _, _, at in blocks], [first for first, _, _ in blocks],
+            self.gap, self.Cs, self.scoring, self.final_estimator)
+        self.estimators_ = Parallel(n_jobs=self.n_jobs)(
+            delayed(clone(member).fit)(X, y) for _, member in self.estimators)
+        self.classes_ = np.array([0, 1])
+        return self
+
+    def predict_proba(self, X):
+        """The second model's probability, or the members' mean without one."""
+        table = np.column_stack([member.predict_proba(X)[:, 1] for member in self.estimators_])
+        prob = (table.mean(axis=1) if self.second_ is None
+                else self.second_.predict_proba(table)[:, 1])
+        return np.column_stack([1 - prob, prob])
+
+    def predict(self, X):
+        """Repeat purchase above a probability of 0.5."""
+        return (self.predict_proba(X)[:, 1] > 0.5).astype(int)
