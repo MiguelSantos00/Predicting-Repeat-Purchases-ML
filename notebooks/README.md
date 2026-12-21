@@ -7,7 +7,7 @@ Run the seven notebooks in order from this folder, top to bottom in fresh kernel
 | Business Understanding | `01_Business_Understanding.ipynb` | Task, objectives and assessment approach. |
 | Data Understanding | `02_Data_Understanding.ipynb` | Quality, dates, missing values, relationships and leakage. |
 | Data Preparation | `03_Data_Preparation.ipynb` | Cleaning, fills, encoding, scaling and new features, compared on the folds. |
-| Modeling | `04_Modeling.ipynb` | Two reference rows, eight model families, the cutoff, feature selection, tuning and combining. |
+| Modeling | `04_Modeling.ipynb` | Three reference rows, eight model families, the cutoff, feature selection, tuning and combining. |
 | Evaluation | `05_Evaluation.ipynb` | The choice of the model, its errors and curves, the inputs its members rely on and the weight of each member. |
 | Open-ended section | `06_Open_Ended.ipynb` | Where the signal is, sales seasons, ways to make folds, and leaks. |
 | Deployment | `07_Deployment.ipynb` | Full refit, checks and the Kaggle file. |

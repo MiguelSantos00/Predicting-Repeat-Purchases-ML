@@ -69,8 +69,9 @@ part: median fill, a `Missing` level for labels, `log1p` on amounts, target
 encoding and min-max scaling, for 33 inputs. Each choice was compared with its
 alternatives on the ten blocks.
 
-**Models.** Two reference rows (every customer comes back, and the organisers'
-rule) and thirteen models from eight families: logistic regression, Bayes
+**Models.** Three reference rows (every customer comes back, the organisers'
+rule, and a first model chosen before the search: a random forest on the inputs
+an L1 logistic regression keeps, at a cutoff of 0.40) and thirteen models from eight families: logistic regression, Bayes
 (naive Bayes and LDA), KNN, decision tree, averaged trees (bagging and random
 forest), boosting (AdaBoost, gradient boosting and histogram gradient boosting),
 a neural network and support vector machines (linear and RBF). Each is scored at
@@ -135,7 +136,8 @@ and are not written by the notebooks.
 
 The notebooks were run with Python 3.13.5, pandas 3.0.3, NumPy 2.4.6 and
 scikit-learn 1.9.0. scikit-learn 1.8 or later is required, because the L1
-selector uses `l1_ratio=1`.
+selector uses `l1_ratio=1`. `environment.yml` pins these and the other packages
+the notebooks use: SciPy, Matplotlib, seaborn and joblib.
 
 ```bash
 conda env create -f environment.yml
