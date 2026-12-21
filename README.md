@@ -33,8 +33,13 @@ it by 0.011 in F1, more than two standard errors. No other candidate beats the
 stack by more than two standard errors, and the stack does not beat the best of
 them either: the differences between the best models are smaller than the
 variation between blocks. The group chose the stack because it uses all thirteen
-models and learns how much each one counts. The holdout is still closed: it is
-scored once, after the final choice, and its result will be added here.
+models and learns how much each one counts.
+
+On the holdout, opened once after the choice, the stack scores F1 0.789 and AUC
+0.813, against 0.753 for the floor and 0.774 for the organisers' rule. The
+holdout has more repeat purchases (60.3%) than development (55.0%), which raises
+every F1, but the stack's lead is close to the one on the blocks: about 0.04
+over the floor in both, and 0.015 over the rule, against 0.011.
 
 ## Approach
 
@@ -123,7 +128,7 @@ notebooks and not versioned.
 | `Final_Group06_v02.csv` | The same model with the cutoff found on the ten blocks, 0.41 | 70.0% | 0.793 |
 | `Final_Group06_v03.csv` | Vote of the thirteen tuned models, cutoff 0.37 | 75.8% | 0.793 |
 | `Final_Group06_v04.csv` | Tuned RBF support vector machine, cutoff 0.46 | 66.0% | 0.774 |
-| `Final_Group06_v05.csv` | Stack of the thirteen tuned models, 33 inputs, cutoff 0.42 | 71.2% | not scored yet |
+| `Final_Group06_v05.csv` | Stack of the thirteen tuned models, 33 inputs, cutoff 0.42 | 71.2% | 0.79197 |
 
 Each file contains one prediction for each of the 986 test IDs, in the
 `sample_submission.csv` format (`ID`, `repeat_purchase_90d`). Notebook 07
@@ -166,7 +171,8 @@ The longest searches are switched off and read their saved tables from
   stack is not shown to be better than the best single model or than the equal
   vote.
 - The holdout was already scored once, for an earlier model, so it is not a
-  completely untouched period.
+  completely untouched period. It is one period, so its score has no standard
+  error.
 - Customers appear in many rows, so scores are per purchase, not per customer.
 
 ## Authors

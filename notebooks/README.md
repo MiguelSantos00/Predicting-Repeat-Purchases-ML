@@ -24,8 +24,9 @@ The main metric is binary F1. The chosen model, a stack of the thirteen tuned
 models with a 0.42 cutoff, scores 0.739 on the ten validation half-years,
 against 0.699 for saying that every customer comes back and 0.728 for the
 organisers' rule (three or more purchases in the past year), which reproduces
-the sample submission. The holdout is opened once, in notebook 05, after the
-final choice (`OPEN_HOLDOUT`).
+the sample submission. The holdout was opened once, in notebook 05, after the
+final choice (`OPEN_HOLDOUT`): the stack scores F1 0.789 there, against 0.753 for
+saying that every customer comes back and 0.774 for the rule.
 
 The longest searches in notebooks 04 and 06 are switched off and read their
 saved tables from `results/` (`RUN_SEARCHES`, `RUN_FOLD_METHODS` and
