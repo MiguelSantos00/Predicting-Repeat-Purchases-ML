@@ -13,7 +13,7 @@ Run the seven notebooks **in order from the `notebooks/` folder**, top to bottom
 |---|---|---|
 | Business Understanding | `01_Business_Understanding.ipynb` | Problem definition, objectives, group contributions, abstract and validation setup. |
 | Data Understanding | `02_Data_Understanding.ipynb` | Data quality, dates, missing values, relationships and leakage checks. |
-| Data Preparation | `03_Data_Preparation.ipynb` | Row cleaning, imputation, encoding, scaling, drift and feature engineering compared on the folds. |
+| Data Preparation | `03_Data_Preparation.ipynb` | Row cleaning, imputation, encoding, scaling and feature engineering compared on the folds. |
 | Modeling | `04_Modeling.ipynb` | Baselines, eight model families, probability cutoff, feature selection, nested tuning and ensembles. |
 | Evaluation | `05_Evaluation.ipynb` | Final model selection, error analysis, curves, holdout evaluation and member weights. |
 | Open-ended section | `06_Open_Ended.ipynb` | Feature-group signal, sales seasonality, validation schemes and leakage tests. |
@@ -32,7 +32,7 @@ Run the seven notebooks **in order from the `notebooks/` folder**, top to bottom
 All notebooks run in the course conda environment (`machine_learning`):
 
 * **Python** `3.13`
-* **scikit-learn** `>= 1.6` (tested with `1.9.0`)
+* **scikit-learn** `>= 1.8` (tested with `1.9.0`; the L1 and elastic-net logistic regressions set `l1_ratio` without `penalty`, which older versions ignore)
 * **pandas** `3.0.3`
 * **numpy** `2.4.6`
 * **scipy** `1.18.0`
